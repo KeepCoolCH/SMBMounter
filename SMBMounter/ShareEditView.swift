@@ -21,7 +21,10 @@ struct ShareEditView: View {
     @State private var password: String = ""
     @State private var mountPoint: String = ""
     @State private var autoMount: Bool = true
+    @State private var restrictAutoMountNetworks = false
+    @State private var allowedIPv4Networks: [String] = []
     @State private var showPassword: Bool = false
+    @State private var mountedAddress: String?
     
     var title: String {
         switch mode {
@@ -33,7 +36,7 @@ struct ShareEditView: View {
     var saveEnabled: Bool {
         !host.trimmingCharacters(in: .whitespaces).isEmpty &&
         !shareName.trimmingCharacters(in: .whitespaces).isEmpty &&
-        portIsValid
+        portIsValid && (!restrictAutoMountNetworks || (!allowedIPv4Networks.isEmpty && allowedIPv4Networks.allSatisfy { IPv4Network($0) != nil }))
     }
 
     var portIsValid: Bool {
@@ -176,9 +179,35 @@ struct ShareEditView: View {
                         .foregroundColor(.secondary)
                 }
                 
-                if !host.isEmpty && !shareName.isEmpty {
-                    Section("Preview") {
-                        Text(previewURL)
+                Section("Auto-Mount Networks") {
+                    Toggle("Restrict Auto-Mount to IPv4 networks", isOn: $restrictAutoMountNetworks)
+                    if restrictAutoMountNetworks {
+                        ForEach(allowedIPv4Networks.indices, id: \.self) { index in
+                            HStack {
+                                TextField("192.168.1.0/24", text: $allowedIPv4Networks[index])
+                                if IPv4Network(allowedIPv4Networks[index]) == nil {
+                                    Image(systemName: "exclamationmark.triangle.fill")
+                                        .foregroundColor(.orange)
+                                        .help("Enter a valid IPv4 CIDR network")
+                                }
+                                Button { allowedIPv4Networks.remove(at: index) } label: {
+                                    Image(systemName: "minus.circle")
+                                }
+                                .buttonStyle(.plain)
+                                .help("Remove Network")
+                            }
+                        }
+                        Button { allowedIPv4Networks.append("") } label: {
+                            Label("Add Network", systemImage: "plus.circle")
+                        }
+                        Text("IP ranges do not verify server identity. Other networks can use the same range.")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                }
+                if let address = visibleMountedAddress {
+                    Section("Mounted Address") {
+                        Text(address)
                             .font(.system(.caption, design: .monospaced))
                             .foregroundColor(.secondary)
                     }
@@ -204,6 +233,10 @@ struct ShareEditView: View {
         }
         .frame(width: 500, height: 540)
         .onAppear(perform: loadExisting)
+        .task {
+            guard case .edit(let share) = mode else { return }
+            mountedAddress = await ShareManager.shared.mountedAddress(for: share)
+        }
         .onChange(of: connectionProtocol) { _, newValue in
             if newValue == .webdav && port.trimmingCharacters(in: .whitespaces).isEmpty {
                 port = defaultWebDAVPort
@@ -228,18 +261,21 @@ struct ShareEditView: View {
             username = share.username
             mountPoint = share.mountPoint
             autoMount = share.autoMount
+            restrictAutoMountNetworks = share.restrictAutoMountNetworks
+            allowedIPv4Networks = share.allowedIPv4Networks
             password = KeychainHelper.shared.getPassword(for: share.id) ?? ""
         }
     }
 
-    var previewURL: String {
-        let scheme: String
-        let displayHost: String
-
-        scheme = connectionProtocol == .webdav ? webDAVScheme.urlScheme : connectionProtocol.urlScheme
-        displayHost = connectionProtocol == .webdav ? "\(cleanHost):\(effectiveWebDAVPort)" : cleanHost
-
-        return "\(scheme)://\(username.isEmpty ? "" : "\(username)@")\(displayHost)/\(shareName)"
+    private var visibleMountedAddress: String? {
+        guard case .edit(let share) = mode,
+              host == share.host, shareName == share.shareName, username == share.username,
+              connectionProtocol == share.connectionProtocol,
+              connectionProtocol != .webdav ||
+                (webDAVScheme == share.webDAVScheme &&
+                 effectiveWebDAVPort == (share.port > 0 ? share.port : share.webDAVScheme.defaultPort))
+        else { return nil }
+        return mountedAddress
     }
 
     var effectiveWebDAVPort: Int {
@@ -250,22 +286,12 @@ struct ShareEditView: View {
         "\(webDAVScheme.defaultPort)"
     }
 
-    var cleanHost: String {
-        guard connectionProtocol == .webdav,
-              let components = URLComponents(string: host),
-              components.scheme != nil,
-              let parsedHost = components.host else {
-            return host
-        }
-        return parsedHost
-    }
-    
     func save() {
         let displayName = name.isEmpty ? "\(host)/\(shareName)" : name
         
         switch mode {
         case .add:
-            let share = SMBShare(
+            var share = SMBShare(
                 name: displayName,
                 connectionProtocol: connectionProtocol,
                 webDAVScheme: webDAVScheme,
@@ -276,6 +302,8 @@ struct ShareEditView: View {
                 mountPoint: mountPoint,
                 autoMount: autoMount
             )
+            share.restrictAutoMountNetworks = restrictAutoMountNetworks
+            share.allowedIPv4Networks = allowedIPv4Networks.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             onSave(share, password)
             
         case .edit(var share):
@@ -288,6 +316,8 @@ struct ShareEditView: View {
             share.username = username
             share.mountPoint = mountPoint
             share.autoMount = autoMount
+            share.restrictAutoMountNetworks = restrictAutoMountNetworks
+            share.allowedIPv4Networks = allowedIPv4Networks.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             onSave(share, password)
         }
     }

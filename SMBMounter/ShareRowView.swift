@@ -25,7 +25,7 @@ struct ShareRowView: View {
                     .font(.caption)
                     .foregroundColor(.secondary)
                 
-                if let error = share.lastError, share.status == .error {
+                if let error = share.lastError {
                     Text(error)
                         .font(.caption2)
                         .foregroundColor(.red)
@@ -39,7 +39,7 @@ struct ShareRowView: View {
             
             Spacer()
             
-            Text(share.status.rawValue)
+            Text(share.lastError?.hasPrefix("Auto-Mount paused:") == true ? "Paused" : share.status.rawValue)
                 .font(.caption)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3)
@@ -47,18 +47,18 @@ struct ShareRowView: View {
                 .cornerRadius(10)
             
             Button {
-                if manager.isMounted(share) {
+                if share.status == .mounted {
                     manager.unmount(share)
                 } else {
                     manager.mount(share)
                 }
             } label: {
-                Image(systemName: manager.isMounted(share) ? "eject.circle.fill" : "play.circle.fill")
+                Image(systemName: share.status == .mounted ? "eject.circle.fill" : "play.circle.fill")
                     .font(.title2)
-                    .foregroundColor(manager.isMounted(share) ? .orange : .accentColor)
+                    .foregroundColor(share.status == .mounted ? .orange : .accentColor)
             }
             .buttonStyle(.plain)
-            .help(manager.isMounted(share) ? "Disconnect" : "Connect")
+            .help(share.status == .mounted ? "Disconnect" : "Connect")
             .disabled(share.status == .connecting)
         }
         .padding(.vertical, 6)
