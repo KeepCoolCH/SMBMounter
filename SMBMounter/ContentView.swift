@@ -1,8 +1,10 @@
 import SwiftUI
+import ServiceManagement
 
 struct ContentView: View {
     @EnvironmentObject var manager: ShareManager
     @State private var showAddSheet = false
+    @State private var loginItemStatus = SMAppService.mainApp.status
     @State private var editingShare: SMBShare? = nil
     @ObservedObject private var updates = AppUpdateController.shared
     
@@ -107,12 +109,22 @@ struct ContentView: View {
                             NSWorkspace.shared.open(update.downloadURL)
                         }
                     }
+                    Divider()
+                    Toggle("Open at Login", isOn: Binding(
+                        get: { loginItemStatus == .enabled || loginItemStatus == .requiresApproval },
+                        set: setOpenAtLogin
+                    ))
+                    if loginItemStatus == .requiresApproval {
+                        Button("Approve in System Settings...") {
+                            SMAppService.openSystemSettingsLoginItems()
+                        }
+                    }
                 } label: {
                     Image(systemName: "gearshape")
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
-                .help("App Updates")
+                .help("Settings")
                 Button("Quit") {
                     NSApp.terminate(nil)
                 }
@@ -135,7 +147,33 @@ struct ContentView: View {
             }
         }
         .onAppear {
+            loginItemStatus = SMAppService.mainApp.status
             manager.updateMountStatuses()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            loginItemStatus = SMAppService.mainApp.status
+        }
+    }
+
+    private func setOpenAtLogin(_ enabled: Bool) {
+        let service = SMAppService.mainApp
+        defer { loginItemStatus = service.status }
+        do {
+            if enabled {
+                try service.register()
+            } else {
+                try service.unregister()
+            }
+        } catch {
+            if enabled && service.status == .requiresApproval {
+                SMAppService.openSystemSettingsLoginItems()
+                return
+            }
+            let alert = NSAlert()
+            alert.messageText = "Could not change Open at Login"
+            alert.informativeText = error.localizedDescription
+            alert.addButton(withTitle: "OK")
+            updates.present(alert) { _ in }
         }
     }
     

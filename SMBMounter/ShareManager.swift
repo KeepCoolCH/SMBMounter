@@ -4,6 +4,7 @@ import Combine
 import AppKit
 import SwiftUI
 import Network
+import SystemConfiguration
 import UserNotifications
 
 class ShareManager: ObservableObject {
@@ -189,23 +190,28 @@ class ShareManager: ObservableObject {
         startupReconnectScheduled = false
 
         let nm = NWPathMonitor()
-        nm.pathUpdateHandler = { [weak self] path in
-            guard let self = self else { return }
+        nm.pathUpdateHandler = { [weak self, weak nm] path in
+            guard let self, let nm else { return }
             let available = path.status == .satisfied
-            DispatchQueue.main.async {
-                let wasAvailable = self.isNetworkAvailable
-                self.isNetworkAvailable = available
-                if available && !wasAvailable {
+            DispatchQueue.main.async { [self, nm] in
+                guard self.networkMonitor === nm else { return }
+                if available {
+                    guard !self.isNetworkAvailable else { return }
+                    self.isNetworkAvailable = true
                     self.networkLossRevision = UUID()
                     self.startReconnectTimer()
                 } else {
-                    guard !available else { return }
-                    self.handleNetworkLoss()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(750)) { [weak self, weak nm] in
+                        guard let self, let nm, self.networkMonitor === nm,
+                              self.isNetworkAvailable, nm.currentPath.status != .satisfied else { return }
+                        self.isNetworkAvailable = false
+                        self.handleNetworkLoss()
+                    }
                 }
             }
         }
-        nm.start(queue: monitorQueue)
         networkMonitor = nm
+        nm.start(queue: monitorQueue)
         startEthernetLinkMonitoring()
         serverMonitor?.invalidate()
         serverMonitor = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
@@ -228,6 +234,7 @@ class ShareManager: ObservableObject {
     func stopMonitoring() {
         stopReconnectTimer()
         networkMonitor?.cancel()
+        networkMonitor = nil
         ethernetLinkTimer?.cancel()
         ethernetLinkTimer = nil
         serverMonitor?.invalidate()
@@ -258,18 +265,18 @@ class ShareManager: ObservableObject {
     }
 
     private nonisolated static func activeEthernetLinks() -> Set<String>? {
+        guard let adapters = SCNetworkInterfaceCopyAll() as? [SCNetworkInterface] else { return nil }
+        let ethernetNames = adapters.compactMap { adapter -> String? in
+            guard SCNetworkInterfaceGetInterfaceType(adapter) == kSCNetworkInterfaceTypeEthernet else { return nil }
+            return SCNetworkInterfaceGetBSDName(adapter) as String?
+        }
         let socketDescriptor = socket(AF_INET, SOCK_DGRAM, 0)
         guard socketDescriptor >= 0 else { return nil }
         defer { close(socketDescriptor) }
-        guard let interfaces = if_nameindex() else { return nil }
-        defer { if_freenameindex(interfaces) }
 
         let request = UInt(0xc0000000) | (UInt(MemoryLayout<ifmediareq>.size) << 16) | 0x6938
         var links: Set<String> = []
-        var interface = interfaces
-        while let namePointer = interface.pointee.if_name {
-            defer { interface = interface.advanced(by: 1) }
-            let name = String(cString: namePointer)
+        for name in ethernetNames {
             var media = ifmediareq()
             withUnsafeMutableBytes(of: &media.ifm_name) {
                 $0.copyBytes(from: name.utf8.prefix($0.count - 1))
