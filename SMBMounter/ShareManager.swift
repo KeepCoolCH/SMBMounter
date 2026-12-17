@@ -29,16 +29,26 @@ class ShareManager: ObservableObject {
 
     private var recoveryTimer: Timer?
     private var networkMonitor: NWPathMonitor?
+    private var unavailablePathSince: DispatchTime?
+    private static let disconnectGracePeriod: TimeInterval = 2
+    private static let serverProbeRetryDelay: TimeInterval = 1
     private var ethernetLinkTimer: DispatchSourceTimer?
     private struct ServerProbeKey: Hashable {
         let hosts: [String]
         let port: UInt16
     }
     private var serverMonitor: Timer?
+    private var serverMonitorTick = 0
+    private var serverRetryAfter: [ServerProbeKey: DispatchTime] = [:]
     private var serverProbes: Set<ServerProbeKey> = []
     private let serverProbeQueue = DispatchQueue(label: "com.smbmounter.server-probe", qos: .utility, attributes: .concurrent)
     private var networkLossRevision = UUID()
     private var networkLossUnmounts: Set<UUID> = []
+    private nonisolated struct MountLocation: Equatable, Sendable {
+        let path: String
+        let fileSystemID: Data
+    }
+    private var mountLocations: [UUID: (connectionURL: String, location: MountLocation)] = [:]
     private var serverLossUnmounts: [UUID: UUID] = [:]
     private var recoveredUnmounts: Set<UUID> = []
     private let networkLossUnmountQueue = DispatchQueue(label: "com.smbmounter.network-loss-unmount", qos: .userInitiated, attributes: .concurrent)
@@ -196,14 +206,20 @@ class ShareManager: ObservableObject {
             DispatchQueue.main.async { [self, nm] in
                 guard self.networkMonitor === nm else { return }
                 if available {
+                    self.unavailablePathSince = nil
                     guard !self.isNetworkAvailable else { return }
                     self.isNetworkAvailable = true
                     self.networkLossRevision = UUID()
                     self.startReconnectTimer()
                 } else {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(750)) { [weak self, weak nm] in
+                    guard self.isNetworkAvailable, self.unavailablePathSince == nil else { return }
+                    let started = DispatchTime.now()
+                    self.unavailablePathSince = started
+                    DispatchQueue.main.asyncAfter(deadline: started + Self.disconnectGracePeriod) { [weak self, weak nm] in
                         guard let self, let nm, self.networkMonitor === nm,
-                              self.isNetworkAvailable, nm.currentPath.status != .satisfied else { return }
+                              self.unavailablePathSince == started else { return }
+                        self.unavailablePathSince = nil
+                        guard self.isNetworkAvailable, nm.currentPath.status != .satisfied else { return }
                         self.isNetworkAvailable = false
                         self.handleNetworkLoss()
                     }
@@ -214,8 +230,11 @@ class ShareManager: ObservableObject {
         nm.start(queue: monitorQueue)
         startEthernetLinkMonitoring()
         serverMonitor?.invalidate()
+        serverMonitorTick = 0
         serverMonitor = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            self?.checkMountedServers()
+            guard let self else { return }
+            self.serverMonitorTick = (self.serverMonitorTick + 1) % 4
+            self.checkMountedServers(includeStable: self.serverMonitorTick == 0)
         }
 
         NSWorkspace.shared.notificationCenter.addObserver(
@@ -235,6 +254,7 @@ class ShareManager: ObservableObject {
         stopReconnectTimer()
         networkMonitor?.cancel()
         networkMonitor = nil
+        unavailablePathSince = nil
         ethernetLinkTimer?.cancel()
         ethernetLinkTimer = nil
         serverMonitor?.invalidate()
@@ -248,12 +268,34 @@ class ShareManager: ObservableObject {
         let queue = DispatchQueue(label: "com.smbmounter.ethernet-link", qos: .utility)
         let timer = DispatchSource.makeTimerSource(queue: queue)
         var previousLinks: Set<String>?
-        timer.schedule(deadline: .now(), repeating: .milliseconds(100), leeway: .milliseconds(20))
+        var missingSince: [String: DispatchTime] = [:]
+        var cachedInterfaces: [String: UInt32]?
+        var ethernetNames: [String] = []
+        var nextInterfaceRefresh = DispatchTime.now()
+        timer.schedule(deadline: .now(), repeating: .seconds(2), leeway: .milliseconds(20))
         timer.setEventHandler { [weak self] in
-            guard let self, let links = Self.activeEthernetLinks() else { return }
-            let lostLinks = previousLinks?.subtracting(links) ?? []
+            guard let self else { return }
+            let now = DispatchTime.now()
+            if now >= nextInterfaceRefresh {
+                nextInterfaceRefresh = now + .seconds(10)
+                if let interfaces = Self.networkInterfaces(), cachedInterfaces != interfaces,
+                   let names = Self.physicalEthernetNames() {
+                    ethernetNames = names
+                    cachedInterfaces = interfaces
+                }
+            }
+            guard cachedInterfaces != nil,
+                  let links = Self.activeEthernetLinks(names: ethernetNames) else { return }
+            missingSince = missingSince.filter { !links.contains($0.key) }
+            for link in previousLinks?.subtracting(links) ?? [] {
+                missingSince[link] = now
+            }
             previousLinks = links
-            guard !lostLinks.isEmpty else { return }
+            let confirmedLosses = missingSince.filter { now >= $0.value + Self.disconnectGracePeriod }
+            guard !confirmedLosses.isEmpty else { return }
+            for link in confirmedLosses.keys {
+                missingSince.removeValue(forKey: link)
+            }
             DispatchQueue.main.async {
                 guard self.ethernetLinkTimer != nil, self.isNetworkAvailable else { return }
                 self.handleNetworkLoss()
@@ -264,19 +306,35 @@ class ShareManager: ObservableObject {
         timer.resume()
     }
 
-    private nonisolated static func activeEthernetLinks() -> Set<String>? {
+    private nonisolated static func networkInterfaces() -> [String: UInt32]? {
+        guard let interfaces = if_nameindex() else { return nil }
+        defer { if_freenameindex(interfaces) }
+        var result: [String: UInt32] = [:]
+        var interface = interfaces
+        while let name = interface.pointee.if_name {
+            result[String(cString: name)] = interface.pointee.if_index
+            interface = interface.advanced(by: 1)
+        }
+        return result
+    }
+
+    private nonisolated static func physicalEthernetNames() -> [String]? {
         guard let adapters = SCNetworkInterfaceCopyAll() as? [SCNetworkInterface] else { return nil }
-        let ethernetNames = adapters.compactMap { adapter -> String? in
+        return adapters.compactMap { adapter -> String? in
             guard SCNetworkInterfaceGetInterfaceType(adapter) == kSCNetworkInterfaceTypeEthernet else { return nil }
             return SCNetworkInterfaceGetBSDName(adapter) as String?
         }
+    }
+
+    private nonisolated static func activeEthernetLinks(names: [String]) -> Set<String>? {
+        guard !names.isEmpty else { return [] }
         let socketDescriptor = socket(AF_INET, SOCK_DGRAM, 0)
         guard socketDescriptor >= 0 else { return nil }
         defer { close(socketDescriptor) }
 
         let request = UInt(0xc0000000) | (UInt(MemoryLayout<ifmediareq>.size) << 16) | 0x6938
         var links: Set<String> = []
-        for name in ethernetNames {
+        for name in names {
             var media = ifmediareq()
             withUnsafeMutableBytes(of: &media.ifm_name) {
                 $0.copyBytes(from: name.utf8.prefix($0.count - 1))
@@ -340,6 +398,7 @@ class ShareManager: ObservableObject {
     }
 
     private func setAllDisconnectedSilently() {
+        serverRetryAfter.removeAll()
         for i in shares.indices {
             if shares[i].status != .disconnected {
                 shares[i].status = .disconnected
@@ -534,6 +593,7 @@ class ShareManager: ObservableObject {
                     scores[host.lowercased(), default: 0] += 1
                 }
             }
+            if scores.isEmpty { break }
             if scores.values.contains(where: { $0 >= requiredStableSuccesses }) {
                 break
             }
@@ -629,27 +689,11 @@ class ShareManager: ObservableObject {
     private func waitForConnectionAvailability(for share: SMBShare) -> String? {
         guard shouldKeepRetrying(share) else { return nil }
 
-        while shouldKeepRetrying(share) {
-            let cycleDeadline = Date().addingTimeInterval(mountCycleTimeout)
-            let resolutionDeadline = min(cycleDeadline, Date().addingTimeInterval(hostProbeWindow))
-
-            if let selectedHost = chooseMountHost(for: share, until: resolutionDeadline),
-               finalPreflight(share: share, selectedHost: selectedHost, until: cycleDeadline) {
-                return selectedHost
-            }
-
-            if Date() >= cycleDeadline {
-                continue
-            }
-            if !waitRetry(for: share, interval: shortRetryInterval, until: cycleDeadline) {
-                if shouldKeepRetrying(share) {
-                    continue
-                }
-                return nil
-            }
-        }
-
-        return nil
+        let cycleDeadline = Date().addingTimeInterval(mountCycleTimeout)
+        let resolutionDeadline = min(cycleDeadline, Date().addingTimeInterval(hostProbeWindow))
+        guard let selectedHost = chooseMountHost(for: share, until: resolutionDeadline),
+              finalPreflight(share: share, selectedHost: selectedHost, until: cycleDeadline) else { return nil }
+        return selectedHost
     }
 
     // MARK: - Mount Status
@@ -660,6 +704,50 @@ class ShareManager: ObservableObject {
 
     func mountedVolumeURL(for share: SMBShare) -> URL? {
         mountedVolume(for: share)?.volume
+    }
+
+    private func cachedMountLocation(for share: SMBShare) -> MountLocation? {
+        guard let cached = mountLocations[share.id], cached.connectionURL == share.connectionURL else { return nil }
+        return cached.location
+    }
+
+    private func resolveMountedVolume(for share: SMBShare, cached: MountLocation?) -> URL? {
+        if let cached, mountLocation(at: cached.path) == cached {
+            return URL(fileURLWithPath: cached.path, isDirectory: true)
+        }
+        return mountedVolumeURL(for: share)
+    }
+
+    func openInFinder(_ share: SMBShare) {
+        let cached = cachedMountLocation(for: share)
+        volumeStatusQueue.async {
+            guard let volume = self.resolveMountedVolume(for: share, cached: cached) else { return }
+            DispatchQueue.main.async {
+                guard self.shares.contains(where: { $0.id == share.id && $0.connectionURL == share.connectionURL }) else { return }
+                NSWorkspace.shared.open(volume)
+            }
+        }
+    }
+
+    private func mountLocation(at path: String) -> MountLocation? {
+        let count = getfsstat(nil, 0, MNT_NOWAIT)
+        guard count > 0 else { return nil }
+        let emptyEntry: statfs = .init()
+        var entries = Array(repeating: emptyEntry, count: Int(count) + 16)
+        let capacity = Int32(entries.count * MemoryLayout.stride(ofValue: emptyEntry))
+        let readCount = entries.withUnsafeMutableBufferPointer {
+            getfsstat($0.baseAddress, capacity, MNT_NOWAIT)
+        }
+        guard readCount > 0, Int(readCount) < entries.count else { return nil }
+        for var entry in entries.prefix(Int(readCount)) {
+            let matches = withUnsafeBytes(of: &entry.f_mntonname) {
+                $0.prefix { $0 != 0 }.elementsEqual(path.utf8)
+            }
+            if matches {
+                return MountLocation(path: path, fileSystemID: withUnsafeBytes(of: &entry.f_fsid) { Data($0) })
+            }
+        }
+        return nil
     }
 
     func mountedAddress(for share: SMBShare) async -> String? {
@@ -763,7 +851,10 @@ class ShareManager: ObservableObject {
         let revision = networkLossRevision
         let snapshot = shares.filter { !networkLossUnmounts.contains($0.id) && !isPendingMount($0.id) }
         volumeStatusQueue.async {
-            let results = snapshot.map { ($0, self.isMounted($0)) }
+            let results = snapshot.map { share in
+                let volume = self.mountedVolumeURL(for: share)
+                return (share, volume != nil, volume.flatMap { self.mountLocation(at: $0.path) })
+            }
             DispatchQueue.main.async {
                 self.volumeStatusRefreshRunning = false
                 let reconnect = self.reconnectAfterVolumeRefresh
@@ -774,10 +865,11 @@ class ShareManager: ObservableObject {
                     return
                 }
                 var needsReconnect = false
-                for (share, mounted) in results {
+                for (share, mounted, location) in results {
                     guard let i = self.shares.firstIndex(where: {
                         $0.id == share.id && $0.connectionURL == share.connectionURL && $0.status == share.status
                     }), !self.networkLossUnmounts.contains(share.id), !self.isPendingMount(share.id) else { continue }
+                    self.mountLocations[share.id] = location.map { (share.connectionURL, $0) }
                     if mounted && self.shares[i].status != .mounted {
                         self.shares[i].status = .mounted
                         self.shares[i].lastConnected = Date()
@@ -787,6 +879,7 @@ class ShareManager: ObservableObject {
                         self.shares[i].lastError = nil
                     }
                     if reconnect && !mounted && self.shares[i].autoMount && !self.isManuallyDisconnected(share.id) {
+                        guard !self.isWaitingToRetry(self.serverProbeKey(for: self.shares[i])) else { continue }
                         needsReconnect = true
                         self.mount(self.shares[i], automatic: true)
                     }
@@ -862,16 +955,16 @@ class ShareManager: ObservableObject {
         }
     }
 
-    private func waitUntilMounted(_ share: SMBShare, timeout: TimeInterval) -> Bool {
+    private func waitUntilMounted(_ share: SMBShare, timeout: TimeInterval) -> URL? {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
-            guard shouldKeepRetrying(share) else { return false }
-            if isMounted(share) {
-                return true
+            guard shouldKeepRetrying(share) else { return nil }
+            if let volume = mountedVolumeURL(for: share) {
+                return volume
             }
             Thread.sleep(forTimeInterval: 0.25)
         }
-        return isMounted(share)
+        return mountedVolumeURL(for: share)
     }
 
     // MARK: - Mount / Unmount
@@ -960,12 +1053,32 @@ class ShareManager: ObservableObject {
         return "No active local IPv4 address matches an allowed network."
     }
 
+    private func isWaitingToRetry(_ key: ServerProbeKey) -> Bool {
+        guard let deadline = serverRetryAfter[key] else { return false }
+        return DispatchTime.now() < deadline
+    }
+
+    private func delayServerRetry(_ key: ServerProbeKey) {
+        let deadline = DispatchTime.now() + .seconds(20)
+        serverRetryAfter[key] = deadline
+        DispatchQueue.main.asyncAfter(deadline: deadline) { [weak self] in
+            guard let self, self.serverRetryAfter[key] == deadline else { return }
+            self.serverRetryAfter[key] = nil
+            guard self.shares.contains(where: {
+                $0.autoMount && !self.isManuallyDisconnected($0.id) && self.serverProbeKey(for: $0) == key
+            }) else { return }
+            self.startReconnectTimer()
+            self.mountAllAutoShares()
+        }
+    }
+
     func mount(_ share: SMBShare, automatic: Bool = false) {
         clearManuallyDisconnected(share.id)
 
         guard let idx = shares.firstIndex(where: { $0.id == share.id }) else { return }
         guard shares[idx].status != .mounted else { return }
         guard !isPendingMount(share.id) else { return }
+        if automatic && isWaitingToRetry(serverProbeKey(for: shares[idx])) { return }
         if automatic, let reason = networkPolicyFailure(for: shares[idx]) {
             pauseMount(share.id, reason: reason)
             return
@@ -1001,13 +1114,23 @@ class ShareManager: ObservableObject {
                 }
             }
             guard self.isCurrentMountAttempt(share.id, token: token) else { return }
-            self.performMount(for: share.id, networkOverride: networkOverride, token: token)
+            self.performMount(for: share.id, automatic: automatic, networkOverride: networkOverride, token: token)
         }
     }
 
-    private func performMount(for shareID: UUID, networkOverride: Bool, token: UUID) {
+    private func performMount(for shareID: UUID, automatic: Bool, networkOverride: Bool, token: UUID) {
         guard let share = shares.first(where: { $0.id == shareID }) else { return }
         guard shouldKeepRetrying(share) else { return }
+        let serverKey = serverProbeKey(for: share)
+        if automatic, DispatchQueue.main.sync(execute: { self.isWaitingToRetry(serverKey) }) {
+            DispatchQueue.main.async {
+                guard self.isCurrentMountAttempt(shareID, token: token),
+                      let index = self.shares.firstIndex(where: { $0.id == shareID }) else { return }
+                self.shares[index].status = .disconnected
+                self.updateAppIcon()
+            }
+            return
+        }
 
         if !networkOverride, let reason = networkPolicyFailure(for: share) {
             pauseMount(shareID, reason: reason)
@@ -1015,7 +1138,7 @@ class ShareManager: ObservableObject {
         }
 
         guard let host = waitForConnectionAvailability(for: share) else {
-            DispatchQueue.main.async {
+            DispatchQueue.main.sync {
                 guard self.isCurrentMountAttempt(shareID, token: token) else { return }
                 guard let idx = self.shares.firstIndex(where: { $0.id == shareID }) else { return }
                 if self.isManuallyDisconnected(shareID) {
@@ -1027,17 +1150,19 @@ class ShareManager: ObservableObject {
                     self.shares[idx].status = .disconnected
                     switch self.shares[idx].connectionProtocol {
                     case .smb:
-                        self.shares[idx].lastError = "Host aktuell nicht erreichbar (SMB Port 445)."
+                        self.shares[idx].lastError = "Server unreachable (SMB port 445)."
                     case .webdav:
-                        self.shares[idx].lastError = "Host aktuell nicht erreichbar (WebDAV Port 80/443)."
+                        let port = self.webDAVHostAndPort(for: self.shares[idx]).port
+                        self.shares[idx].lastError = "Server unreachable (WebDAV port \(port))."
                     }
-                    self.scheduleOneExtraRetryIfNeeded(for: shareID)
+                    self.delayServerRetry(serverKey)
                 }
                 self.updateAppIcon()
             }
             return
         }
 
+        DispatchQueue.main.sync { self.serverRetryAfter[serverKey] = nil }
         let password = KeychainHelper.shared.getPassword(for: shareID) ?? ""
         let authority = "\(mountURLScheme(for: share, host: host))://\(mountURLHost(for: share, selectedHost: host))"
         guard var components = URLComponents(string: authority),
@@ -1072,7 +1197,8 @@ class ShareManager: ObservableObject {
             !self.isCurrentMountAttempt(shareID, token: token) || self.isMounted(share)
         }
 
-        let mounted = waitUntilMounted(share, timeout: postMountVerifyTimeout)
+        let volume = waitUntilMounted(share, timeout: postMountVerifyTimeout)
+        let location = volume.flatMap { mountLocation(at: $0.path) }
 
         DispatchQueue.main.async {
             guard self.isCurrentMountAttempt(shareID, token: token) else { return }
@@ -1086,7 +1212,8 @@ class ShareManager: ObservableObject {
                 return
             }
 
-            if mounted {
+            if volume != nil {
+                self.mountLocations[shareID] = location.map { (share.connectionURL, $0) }
                 self.failCount[shareID] = nil
                 self.clearExtraRetry(shareID)
                 self.shares[idx].status = .mounted
@@ -1105,18 +1232,28 @@ class ShareManager: ObservableObject {
     }
 
 
-    private func checkMountedServers() {
+    private func checkMountedServers(includeStable: Bool) {
         guard isNetworkAvailable else { return }
         let revision = networkLossRevision
         let pendingRecovery = serverLossUnmounts
+        guard includeStable || !pendingRecovery.isEmpty else { return }
         let mounted = shares.filter {
-            pendingRecovery[$0.id] != nil || ($0.status == .mounted && !networkLossUnmounts.contains($0.id))
+            pendingRecovery[$0.id] != nil ||
+                (includeStable && $0.status == .mounted && !networkLossUnmounts.contains($0.id))
         }
         let groups = Dictionary(grouping: mounted) { serverProbeKey(for: $0) }
         for (key, group) in groups {
             guard serverProbes.insert(key).inserted else { continue }
             serverProbeQueue.async {
-                let reachable = self.isMountedServerReachable(key) || self.isMountedServerReachable(key)
+                let reachable: Bool
+                if self.isMountedServerReachable(key) {
+                    reachable = true
+                } else {
+                    if includeStable && !group.contains(where: { pendingRecovery[$0.id] != nil }) {
+                        Thread.sleep(forTimeInterval: Self.serverProbeRetryDelay)
+                    }
+                    reachable = self.isMountedServerReachable(key)
+                }
                 DispatchQueue.main.async {
                     self.serverProbes.remove(key)
                     guard self.isNetworkAvailable, self.networkLossRevision == revision else { return }
@@ -1150,7 +1287,7 @@ class ShareManager: ObservableObject {
     }
 
     private func isMountedServerReachable(_ key: ServerProbeKey) -> Bool {
-        key.hosts.contains { isTCPReachable(host: $0, port: key.port, timeout: 0.75) }
+        key.hosts.contains { isTCPReachable(host: $0, port: key.port, timeout: 0.25) }
     }
 
     private func handleNetworkLoss() {
@@ -1161,6 +1298,8 @@ class ShareManager: ObservableObject {
 
     private func unmountAfterNetworkLoss(_ affectedShares: [SMBShare], revision: UUID, monitorRecovery: Bool = false) {
         for share in affectedShares {
+            let cached = mountLocations[share.id]
+            let location = cached?.connectionURL == share.connectionURL ? cached?.location : nil
             networkLossUnmountQueue.async {
                 let attempt = UUID()
                 let shouldUnmount = DispatchQueue.main.sync {
@@ -1189,9 +1328,15 @@ class ShareManager: ObservableObject {
                         if self.isNetworkAvailable { self.startReconnectTimer() }
                     }
                 }
-                guard let volume = self.mountedVolumeURL(for: share) else { return }
+                let path: String
+                if let location {
+                    path = location.path
+                } else {
+                    guard let volume = self.mountedVolumeURL(for: share) else { return }
+                    path = volume.path
+                }
                 while true {
-                    guard self.mountedVolumeURL(for: share) == volume else { return }
+                    if let location, self.mountLocation(at: path) != location { return }
                     let shouldContinue = DispatchQueue.main.sync {
                         self.networkLossRevision == revision && !self.recoveredUnmounts.contains(attempt) && self.shares.contains {
                             $0.id == share.id && $0.connectionURL == share.connectionURL
@@ -1200,7 +1345,7 @@ class ShareManager: ObservableObject {
                     guard shouldContinue else { return }
                     let task = Process()
                     task.executableURL = URL(fileURLWithPath: "/sbin/umount")
-                    task.arguments = [volume.path]
+                    task.arguments = [path]
                     task.standardError = FileHandle.nullDevice
                     do {
                         try task.run()
@@ -1213,8 +1358,9 @@ class ShareManager: ObservableObject {
                         }
                         return
                     }
-                    guard self.mountedVolumeURL(for: share) == volume else { return }
-                    Thread.sleep(forTimeInterval: 0.05)
+                    if task.terminationStatus == 0 { return }
+                    Thread.sleep(forTimeInterval: 0.001)
+                    if location == nil, self.mountedVolumeURL(for: share)?.path != path { return }
                 }
             }
         }
@@ -1225,25 +1371,38 @@ class ShareManager: ObservableObject {
         endPendingMount(share.id)
         clearExtraRetry(share.id)
         failCount[share.id] = nil
+        let cached = cachedMountLocation(for: share)
 
         unmountQueue.async {
+            var volume = self.resolveMountedVolume(for: share, cached: cached)
+            let location = volume.flatMap { self.mountLocation(at: $0.path) }
             for _ in 0..<6 {
-                guard let volumeURL = self.mountedVolumeURL(for: share) else { break }
+                guard let volumeURL = volume else { break }
+                if let location, self.mountLocation(at: location.path) != location { break }
                 let task = Process()
                 task.launchPath = "/sbin/umount"
                 task.arguments = [volumeURL.path]
                 do {
                     try task.run()
                     task.waitUntilExit()
+                    if task.terminationStatus == 0 { break }
                 } catch {
                     break
                 }
                 Thread.sleep(forTimeInterval: 0.3)
+                if location == nil {
+                    volume = self.mountedVolumeURL(for: share)
+                }
             }
 
+            let remainingVolume = self.resolveMountedVolume(for: share, cached: location)
+            let remainingLocation = remainingVolume.flatMap { self.mountLocation(at: $0.path) }
             DispatchQueue.main.async {
-                guard let idx = self.shares.firstIndex(where: { $0.id == share.id }) else { return }
-                let stillMounted = self.isMounted(share)
+                guard let idx = self.shares.firstIndex(where: {
+                    $0.id == share.id && $0.connectionURL == share.connectionURL
+                }) else { return }
+                let stillMounted = remainingVolume != nil
+                self.mountLocations[share.id] = remainingLocation.map { (share.connectionURL, $0) }
                 self.shares[idx].status = stillMounted ? .mounted : .disconnected
                 self.shares[idx].lastError = stillMounted ? "The volume could not be disconnected. It may be in use." : nil
                 self.updateAppIcon()
@@ -1305,6 +1464,7 @@ class ShareManager: ObservableObject {
     }
 
     func removeShare(_ share: SMBShare) {
+        mountLocations.removeValue(forKey: share.id)
         if isMounted(share) {
             unmount(share)
         }

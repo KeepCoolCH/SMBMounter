@@ -2,10 +2,10 @@
 
 # SMBMounter for macOS
 
-[![Download SMBMounter](https://img.shields.io/badge/Download-SMBMounter-blue)](https://github.com/KeepCoolCH/SMBMounter/releases/tag/V.1.9)
+[![Download SMBMounter](https://img.shields.io/badge/Download-SMBMounter-blue)](https://github.com/KeepCoolCH/SMBMounter/releases/tag/V.1.9.1)
 
 **Automatically mount, reconnect, and manage SMB/WebDAV network drives** – directly from your macOS menu bar.  
-Version **1.9** (Build **10**) – developed by **Kevin Tobler** 🌐 [www.kevintobler.ch](https://www.kevintobler.ch)
+Version **1.9.1** (Build **11**) – developed by **Kevin Tobler** 🌐 [www.kevintobler.ch](https://www.kevintobler.ch)
 
 ---
 
@@ -16,6 +16,14 @@ Auto-mount authenticates to the configured server using macOS network services. 
 ## 🔄 Changelog
 
 ### 🆕 Version 1.x
+- **1.9.1**
+  - ⚙️ Fixed excessive CPU usage while SMBMounter is idle, including when servers are unreachable
+  - ⚡ Reduced background polling. Connected servers are checked every 4 seconds, Ethernet links every 2 seconds, and the interface list every 10 seconds
+  - 🔌 Added a 2-second grace period for network and Ethernet link interruptions. A failed server check is confirmed after a 1-second pause
+  - 🔄 Unreachable servers wait 20 seconds before the next automatic connection attempt. The reconnect timer pauses when all pending shares are waiting for their retry windows
+  - 📂 Cached mount paths and filesystem IDs speed up automatic and manual disconnects and Open in Finder
+  - ⏏️ Automatic unmounts retry after a 1 ms pause when the previous attempt fails and the volume is still mounted
+  - 💬 Server reachability errors include the relevant SMB or WebDAV port
 - **1.9**
   - 🚀 Added an Open at Login option to the menu bar settings
   - 🔌 Ethernet link monitoring now targets physical adapters to avoid unmounting shares when virtual network interfaces change
@@ -118,7 +126,7 @@ Auto-mount authenticates to the configured server using macOS network services. 
 
 ## 🔧 Installation
 
-[![Download SMBMounter](https://img.shields.io/badge/Download-SMBMounter-blue)](https://github.com/KeepCoolCH/SMBMounter/releases/tag/V.1.9)
+[![Download SMBMounter](https://img.shields.io/badge/Download-SMBMounter-blue)](https://github.com/KeepCoolCH/SMBMounter/releases/tag/V.1.9.1)
 
 1. Download the latest **SMBMounter.app** release  
 2. Move **SMBMounter.app** to your **Applications** folder  

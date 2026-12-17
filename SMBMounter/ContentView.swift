@@ -68,7 +68,7 @@ struct ContentView: View {
                                 Button("Connect now") { manager.mount(share) }
                                 Button("Disconnect") { manager.unmount(share) }
                                 Divider()
-                                Button("Open in Finder") { openInFinder(share) }
+                                Button("Open in Finder") { manager.openInFinder(share) }
                                 Divider()
                                 Button("Delete", role: .destructive) { manager.removeShare(share) }
                             }
@@ -190,8 +190,4 @@ struct ContentView: View {
         return "\(mounted)/\(total) connected"
     }
     
-    func openInFinder(_ share: SMBShare) {
-        guard let volumeURL = manager.mountedVolumeURL(for: share) else { return }
-        NSWorkspace.shared.open(volumeURL)
-    }
 }
