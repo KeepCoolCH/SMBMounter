@@ -5,6 +5,8 @@ struct ContentView: View {
     @EnvironmentObject var manager: ShareManager
     @State private var showAddSheet = false
     @State private var loginItemStatus = SMAppService.mainApp.status
+    @State private var multichannelEnabled = SMBMultichannel.isEnabled
+    @State private var changingMultichannel = false
     @State private var editingShare: SMBShare? = nil
     @ObservedObject private var updates = AppUpdateController.shared
     
@@ -119,6 +121,12 @@ struct ContentView: View {
                             SMAppService.openSystemSettingsLoginItems()
                         }
                     }
+                    Divider()
+                    Toggle("Enable SMB Multichannel", isOn: Binding(
+                        get: { multichannelEnabled },
+                        set: setMultichannel
+                    ))
+                    .disabled(changingMultichannel)
                 } label: {
                     Image(systemName: "gearshape")
                 }
@@ -148,10 +156,38 @@ struct ContentView: View {
         }
         .onAppear {
             loginItemStatus = SMAppService.mainApp.status
+            multichannelEnabled = SMBMultichannel.isEnabled
             manager.updateMountStatuses()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             loginItemStatus = SMAppService.mainApp.status
+            multichannelEnabled = SMBMultichannel.isEnabled
+        }
+    }
+
+    private func setMultichannel(_ enabled: Bool) {
+        guard !changingMultichannel else { return }
+        changingMultichannel = true
+        AppDelegate.shared?.popover?.close()
+        Task {
+            let result = await Task.detached {
+                SMBMultichannel.setEnabled(enabled)
+            }.value
+            multichannelEnabled = SMBMultichannel.isEnabled
+            changingMultichannel = false
+            let alert = NSAlert()
+            switch result {
+            case .success:
+                alert.messageText = "SMB Multichannel Updated"
+                alert.informativeText = "This setting applies to all SMB connections on this Mac. Disconnect and reconnect existing SMB shares to apply the change."
+            case .cancelled:
+                return
+            case .failure(let message):
+                alert.messageText = "Could not change SMB Multichannel"
+                alert.informativeText = message
+            }
+            alert.addButton(withTitle: "OK")
+            updates.present(alert) { _ in }
         }
     }
 

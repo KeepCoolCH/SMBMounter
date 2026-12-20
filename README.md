@@ -2,10 +2,10 @@
 
 # SMBMounter for macOS
 
-[![Download SMBMounter](https://img.shields.io/badge/Download-SMBMounter-blue)](https://github.com/KeepCoolCH/SMBMounter/releases/tag/V.1.9.1)
+[![Download SMBMounter](https://img.shields.io/badge/Download-SMBMounter-blue)](https://github.com/KeepCoolCH/SMBMounter/releases/tag/V.1.9.2)
 
 **Automatically mount, reconnect, and manage SMB/WebDAV network drives** – directly from your macOS menu bar.  
-Version **1.9.1** (Build **11**) – developed by **Kevin Tobler** 🌐 [www.kevintobler.ch](https://www.kevintobler.ch)
+Version **1.9.2** (Build **12**) – developed by **Kevin Tobler** 🌐 [www.kevintobler.ch](https://www.kevintobler.ch)
 
 ---
 
@@ -16,6 +16,12 @@ Auto-mount authenticates to the configured server using macOS network services. 
 ## 🔄 Changelog
 
 ### 🆕 Version 1.x
+- **1.9.2**
+  - 🔗 Added an SMB Multichannel toggle to the menu bar settings
+  - ⚙️ Reads and updates the system-wide SMB client configuration in `/etc/nsmb.conf` while preserving existing settings
+  - 🔐 Administrator authorization is required when changing the Multichannel setting
+  - 🔄 Displays a reminder to reconnect existing SMB shares after changing the setting
+  - 📸 Updated screenshots to reflect the current interface
 - **1.9.1**
   - ⚙️ Fixed excessive CPU usage while SMBMounter is idle, including when servers are unreachable
   - ⚡ Reduced background polling. Connected servers are checked every 4 seconds, Ethernet links every 2 seconds, and the interface list every 10 seconds
@@ -100,6 +106,7 @@ Auto-mount authenticates to the configured server using macOS network services. 
 - 🧠 **Auto-Reconnect** on network loss or after system sleep  
 - 🔒 **Keychain Integration** – credentials are stored securely  
 - 🌐 **SMB + WebDAV Support** – mount classic SMB shares and WebDAV targets  
+- 🔗 **SMB Multichannel** – enable or disable system-wide SMB Multichannel from the menu bar settings. Multiple active channels require compatible server and network hardware.
 - 🔐 **HTTP/HTTPS WebDAV Options** – choose scheme and custom port per connection  
 - 💡 **Status Monitoring** – shows mount state in the menu bar  
 - 💾 **Auto-Mount at Login** – keep all shares ready automatically  
@@ -110,9 +117,9 @@ Auto-mount authenticates to the configured server using macOS network services. 
 
 ## 📸 Screenshots
 
-![Screenshot](images/SMBMounterV1-addshare.png)  
-![Screenshot](images/SMBMounterV1-editor.png)  
-![Screenshot](images/SMBMounterV1-overview.png)  
+![Screenshot](images/SMBMounter-addshare_build12.png)  
+![Screenshot](images/SMBMounter-editor-build12.png)  
+![Screenshot](images/SMBMounter-overview-build12.png)  
 
 ---
 
@@ -126,7 +133,7 @@ Auto-mount authenticates to the configured server using macOS network services. 
 
 ## 🔧 Installation
 
-[![Download SMBMounter](https://img.shields.io/badge/Download-SMBMounter-blue)](https://github.com/KeepCoolCH/SMBMounter/releases/tag/V.1.9.1)
+[![Download SMBMounter](https://img.shields.io/badge/Download-SMBMounter-blue)](https://github.com/KeepCoolCH/SMBMounter/releases/tag/V.1.9.2)
 
 1. Download the latest **SMBMounter.app** release  
 2. Move **SMBMounter.app** to your **Applications** folder  
