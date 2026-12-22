@@ -17,10 +17,7 @@ class KeychainHelper {
             kSecUseDataProtectionKeychain as String: true
         ]
         
-        let attributes: [String: Any] = [
-            kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock
-        ]
+        let attributes: [String: Any] = [kSecValueData as String: data]
         
         let status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
         
@@ -28,9 +25,15 @@ class KeychainHelper {
             var newItem = query
             newItem[kSecValueData as String] = data
             newItem[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-            return SecItemAdd(newItem as CFDictionary, nil) == errSecSuccess
+            guard SecItemAdd(newItem as CFDictionary, nil) == errSecSuccess else { return false }
+        } else if status != errSecSuccess {
+            return false
         }
-        return status == errSecSuccess
+        var verification = query
+        verification[kSecReturnData as String] = true
+        verification[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: AnyObject?
+        return SecItemCopyMatching(verification as CFDictionary, &result) == errSecSuccess && result as? Data == data
     }
     
     func getPassword(for shareID: UUID) -> String? {

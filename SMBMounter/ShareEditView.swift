@@ -7,7 +7,7 @@ enum EditMode {
 
 struct ShareEditView: View {
     let mode: EditMode
-    let onSave: (SMBShare, String) -> Void
+    let onSave: (SMBShare, String) -> Bool
     
     @Environment(\.dismiss) var dismiss
     
@@ -25,6 +25,7 @@ struct ShareEditView: View {
     @State private var allowedIPv4Networks: [String] = []
     @State private var showPassword: Bool = false
     @State private var mountedAddress: String?
+    @State private var showSaveError = false
     
     var title: String {
         switch mode {
@@ -222,8 +223,11 @@ struct ShareEditView: View {
                     .keyboardShortcut(.escape)
                 Spacer()
                 Button("Save") {
-                    save()
-                    dismiss()
+                    if save() {
+                        dismiss()
+                    } else {
+                        showSaveError = true
+                    }
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(!saveEnabled)
@@ -232,6 +236,11 @@ struct ShareEditView: View {
             .padding()
         }
         .frame(width: 500, height: 540)
+        .alert("Could Not Save Share", isPresented: $showSaveError) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("The password could not be saved or verified in the macOS Keychain. Check your Keychain permissions and try again.")
+        }
         .onAppear(perform: loadExisting)
         .task {
             guard case .edit(let share) = mode else { return }
@@ -286,7 +295,7 @@ struct ShareEditView: View {
         "\(webDAVScheme.defaultPort)"
     }
 
-    func save() {
+    func save() -> Bool {
         let displayName = name.isEmpty ? "\(host)/\(shareName)" : name
         
         switch mode {
@@ -304,7 +313,7 @@ struct ShareEditView: View {
             )
             share.restrictAutoMountNetworks = restrictAutoMountNetworks
             share.allowedIPv4Networks = allowedIPv4Networks.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            onSave(share, password)
+            return onSave(share, password)
             
         case .edit(var share):
             share.name = displayName
@@ -318,11 +327,11 @@ struct ShareEditView: View {
             share.autoMount = autoMount
             share.restrictAutoMountNetworks = restrictAutoMountNetworks
             share.allowedIPv4Networks = allowedIPv4Networks.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            onSave(share, password)
+            return onSave(share, password)
         }
     }
 }
 
 #Preview {
-    ShareEditView(mode: .add) { _, _ in }
+    ShareEditView(mode: .add) { _, _ in true }
 }

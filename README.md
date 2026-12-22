@@ -17,6 +17,8 @@ Auto-mount authenticates to the configured server using macOS network services. 
 
 ### 🆕 Version 1.x
 - **1.9.3**
+  - 🔐 Improved Keychain password updates and added verification of saved credentials when adding or editing shares
+  - 💬 Share dialogs remain open and display an error if password storage or verification fails
   - 🔐 Manual SMB/WebDAV connection attempts now allow up to 120 seconds for Finder authentication dialogs, even when credentials are already saved
   - ⚡ Manual mount sessions finish as soon as the share is detected as mounted, while automatic reconnect behavior remains unchanged
 - **1.9.2**

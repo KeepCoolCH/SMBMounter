@@ -1412,24 +1412,24 @@ class ShareManager: ObservableObject {
 
     // MARK: - CRUD
 
-    func addShare(_ share: SMBShare, password: String) {
+    func addShare(_ share: SMBShare, password: String) -> Bool {
+        if !password.isEmpty, !KeychainHelper.shared.savePassword(password, for: share.id) { return false }
         var s = share
         s.status = .disconnected
         shares.append(s)
-        if !password.isEmpty {
-            KeychainHelper.shared.savePassword(password, for: s.id)
-        }
         saveShares()
         if s.autoMount {
             mount(s, automatic: true)
         }
+        return true
     }
 
-    func updateShare(_ share: SMBShare, password: String?) {
-        guard let idx = shares.firstIndex(where: { $0.id == share.id }) else { return }
-        invalidateMountAttempt(share.id)
+    func updateShare(_ share: SMBShare, password: String?) -> Bool {
+        guard let idx = shares.firstIndex(where: { $0.id == share.id }) else { return false }
         let previous = shares[idx]
         let passwordChanged = password.map { !$0.isEmpty && $0 != KeychainHelper.shared.getPassword(for: share.id) } ?? false
+        if passwordChanged, let password, !KeychainHelper.shared.savePassword(password, for: share.id) { return false }
+        invalidateMountAttempt(share.id)
         let connectionChanged = previous.host != share.host || previous.shareName != share.shareName ||
             previous.connectionProtocol != share.connectionProtocol || previous.webDAVScheme != share.webDAVScheme ||
             previous.port != share.port || previous.username != share.username || previous.mountPoint != share.mountPoint || passwordChanged
@@ -1441,7 +1441,7 @@ class ShareManager: ObservableObject {
             shares[idx] = updated
             saveShares()
             if share.autoMount && !isMounted(share) { mount(share, automatic: true) }
-            return
+            return true
         }
         let wasAutoMount = shares[idx].autoMount
         let wasMounted = isMounted(shares[idx])
@@ -1452,15 +1452,12 @@ class ShareManager: ObservableObject {
 
         shares[idx] = share
 
-        if let pwd = password, !pwd.isEmpty {
-            KeychainHelper.shared.savePassword(pwd, for: share.id)
-        }
-
         saveShares()
 
         if share.autoMount || (wasAutoMount && wasMounted) {
             mount(share, automatic: true)
         }
+        return true
     }
 
     func removeShare(_ share: SMBShare) {
