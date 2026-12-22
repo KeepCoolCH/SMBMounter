@@ -2,10 +2,10 @@
 
 # SMBMounter for macOS
 
-[![Download SMBMounter](https://img.shields.io/badge/Download-SMBMounter-blue)](https://github.com/KeepCoolCH/SMBMounter/releases/tag/V.1.9.2)
+[![Download SMBMounter](https://img.shields.io/badge/Download-SMBMounter-blue)](https://github.com/KeepCoolCH/SMBMounter/releases/tag/V.1.9.3)
 
 **Automatically mount, reconnect, and manage SMB/WebDAV network drives** – directly from your macOS menu bar.  
-Version **1.9.2** (Build **12**) – developed by **Kevin Tobler** 🌐 [www.kevintobler.ch](https://www.kevintobler.ch)
+Version **1.9.3** (Build **13**) – developed by **Kevin Tobler** 🌐 [www.kevintobler.ch](https://www.kevintobler.ch)
 
 ---
 
@@ -16,6 +16,9 @@ Auto-mount authenticates to the configured server using macOS network services. 
 ## 🔄 Changelog
 
 ### 🆕 Version 1.x
+- **1.9.3**
+  - 🔐 Manual SMB/WebDAV connection attempts now allow up to 120 seconds for Finder authentication dialogs, even when credentials are already saved
+  - ⚡ Manual mount sessions finish as soon as the share is detected as mounted, while automatic reconnect behavior remains unchanged
 - **1.9.2**
   - 🔗 Added an SMB Multichannel toggle to the menu bar settings
   - ⚙️ Reads and updates the system-wide SMB client configuration in `/etc/nsmb.conf` while preserving existing settings
@@ -133,7 +136,7 @@ Auto-mount authenticates to the configured server using macOS network services. 
 
 ## 🔧 Installation
 
-[![Download SMBMounter](https://img.shields.io/badge/Download-SMBMounter-blue)](https://github.com/KeepCoolCH/SMBMounter/releases/tag/V.1.9.2)
+[![Download SMBMounter](https://img.shields.io/badge/Download-SMBMounter-blue)](https://github.com/KeepCoolCH/SMBMounter/releases/tag/V.1.9.3)
 
 1. Download the latest **SMBMounter.app** release  
 2. Move **SMBMounter.app** to your **Applications** folder  

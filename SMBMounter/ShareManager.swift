@@ -1188,7 +1188,7 @@ class ShareManager: ObservableObject {
         }
 
         guard shouldKeepRetrying(share) else { return }
-        let allowsUserInteraction = share.username.isEmpty || password.isEmpty
+        let allowsUserInteraction = !automatic || share.username.isEmpty || password.isEmpty
         if !networkOverride, let reason = networkPolicyFailure(for: share) {
             pauseMount(shareID, reason: reason)
             return
