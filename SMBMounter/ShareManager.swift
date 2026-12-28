@@ -906,9 +906,6 @@ class ShareManager: ObservableObject {
         url: URL, username: String, password: String, interactive: Bool, shouldContinue: () -> Bool
     ) -> String? {
         let options = NSMutableDictionary(dictionary: ["UIOption": interactive ? "AllowUI" : "NoUI"])
-        if url.scheme?.lowercased() == "smb" {
-            options["ForceNewSession"] = true
-        }
         let completion = DispatchSemaphore(value: 0)
         let result = OSAllocatedUnfairLock(initialState: Int32(0))
         var request: AsyncRequestID?

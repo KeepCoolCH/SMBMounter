@@ -19,7 +19,6 @@ Auto-mount authenticates to the configured server using macOS network services. 
 - **1.9.4**
   - 🔗 Replaced AppleScript with native macOS NetFS for SMB and WebDAV mounts
   - 🔐 Usernames and passwords are passed separately from mount URLs, so characters such as `@` are not interpreted as URL delimiters
-  - 🔄 Manual and automatic SMB mounts request a fresh session instead of reusing an existing one
   - 💬 Mount failures display NetFS error codes. Manual connections allow up to 120 seconds for authentication, while Auto-Mount runs without authentication dialogs
   - 🔑 Keychain failures show the macOS error code and message when adding, editing, or deleting a share. A missing password is not treated as an error
   - ⚙️ The SMB Multichannel setting now uses macOS Authorization Services instead of AppleScript
