@@ -7,7 +7,7 @@ enum EditMode {
 
 struct ShareEditView: View {
     let mode: EditMode
-    let onSave: (SMBShare, String) -> Bool
+    let onSave: (SMBShare, String) throws -> Void
     
     @Environment(\.dismiss) var dismiss
     
@@ -26,6 +26,8 @@ struct ShareEditView: View {
     @State private var showPassword: Bool = false
     @State private var mountedAddress: String?
     @State private var showSaveError = false
+    @State private var saveError = ""
+    @State private var passwordReadError: String?
     
     var title: String {
         switch mode {
@@ -178,6 +180,11 @@ struct ShareEditView: View {
                     Text("The password is securely stored in the macOS Keychain.")
                         .font(.caption)
                         .foregroundColor(.secondary)
+                    if let passwordReadError {
+                        Text(passwordReadError)
+                            .font(.caption)
+                            .foregroundColor(.orange)
+                    }
                 }
                 
                 Section("Auto-Mount Networks") {
@@ -223,9 +230,11 @@ struct ShareEditView: View {
                     .keyboardShortcut(.escape)
                 Spacer()
                 Button("Save") {
-                    if save() {
+                    do {
+                        try save()
                         dismiss()
-                    } else {
+                    } catch {
+                        saveError = error.localizedDescription
                         showSaveError = true
                     }
                 }
@@ -239,7 +248,7 @@ struct ShareEditView: View {
         .alert("Could Not Save Share", isPresented: $showSaveError) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text("The password could not be saved or verified in the macOS Keychain. Check your Keychain permissions and try again.")
+            Text(saveError)
         }
         .onAppear(perform: loadExisting)
         .task {
@@ -272,7 +281,12 @@ struct ShareEditView: View {
             autoMount = share.autoMount
             restrictAutoMountNetworks = share.restrictAutoMountNetworks
             allowedIPv4Networks = share.allowedIPv4Networks
-            password = KeychainHelper.shared.getPassword(for: share.id) ?? ""
+            do {
+                password = try KeychainHelper.shared.readPassword(for: share.id) ?? ""
+                passwordReadError = nil
+            } catch {
+                passwordReadError = error.localizedDescription
+            }
         }
     }
 
@@ -295,7 +309,7 @@ struct ShareEditView: View {
         "\(webDAVScheme.defaultPort)"
     }
 
-    func save() -> Bool {
+    func save() throws {
         let displayName = name.isEmpty ? "\(host)/\(shareName)" : name
         
         switch mode {
@@ -313,7 +327,7 @@ struct ShareEditView: View {
             )
             share.restrictAutoMountNetworks = restrictAutoMountNetworks
             share.allowedIPv4Networks = allowedIPv4Networks.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            return onSave(share, password)
+            try onSave(share, password)
             
         case .edit(var share):
             share.name = displayName
@@ -327,11 +341,11 @@ struct ShareEditView: View {
             share.autoMount = autoMount
             share.restrictAutoMountNetworks = restrictAutoMountNetworks
             share.allowedIPv4Networks = allowedIPv4Networks.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            return onSave(share, password)
+            try onSave(share, password)
         }
     }
 }
 
 #Preview {
-    ShareEditView(mode: .add) { _, _ in true }
+    ShareEditView(mode: .add) { _, _ in }
 }

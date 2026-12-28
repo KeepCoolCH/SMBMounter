@@ -2,10 +2,10 @@
 
 # SMBMounter for macOS
 
-[![Download SMBMounter](https://img.shields.io/badge/Download-SMBMounter-blue)](https://github.com/KeepCoolCH/SMBMounter/releases/tag/V.1.9.3)
+[![Download SMBMounter](https://img.shields.io/badge/Download-SMBMounter-blue)](https://github.com/KeepCoolCH/SMBMounter/releases/tag/V.1.9.4)
 
 **Automatically mount, reconnect, and manage SMB/WebDAV network drives** – directly from your macOS menu bar.  
-Version **1.9.3** (Build **13**) – developed by **Kevin Tobler** 🌐 [www.kevintobler.ch](https://www.kevintobler.ch)
+Version **1.9.4** (Build **14**) – developed by **Kevin Tobler** 🌐 [www.kevintobler.ch](https://www.kevintobler.ch)
 
 ---
 
@@ -16,6 +16,13 @@ Auto-mount authenticates to the configured server using macOS network services. 
 ## 🔄 Changelog
 
 ### 🆕 Version 1.x
+- **1.9.4**
+  - 🔗 Replaced AppleScript with native macOS NetFS for SMB and WebDAV mounts
+  - 🔐 Usernames and passwords are passed separately from mount URLs, so characters such as `@` are not interpreted as URL delimiters
+  - 🔄 Manual and automatic SMB mounts request a fresh session instead of reusing an existing one
+  - 💬 Mount failures display NetFS error codes. Manual connections allow up to 120 seconds for authentication, while Auto-Mount runs without authentication dialogs
+  - 🔑 Keychain failures show the macOS error code and message when adding, editing, or deleting a share. A missing password is not treated as an error
+  - ⚙️ The SMB Multichannel setting now uses macOS Authorization Services instead of AppleScript
 - **1.9.3**
   - 🔐 Improved Keychain password updates and added verification of saved credentials when adding or editing shares
   - 💬 Share dialogs remain open and display an error if password storage or verification fails
@@ -138,7 +145,7 @@ Auto-mount authenticates to the configured server using macOS network services. 
 
 ## 🔧 Installation
 
-[![Download SMBMounter](https://img.shields.io/badge/Download-SMBMounter-blue)](https://github.com/KeepCoolCH/SMBMounter/releases/tag/V.1.9.3)
+[![Download SMBMounter](https://img.shields.io/badge/Download-SMBMounter-blue)](https://github.com/KeepCoolCH/SMBMounter/releases/tag/V.1.9.4)
 
 1. Download the latest **SMBMounter.app** release  
 2. Move **SMBMounter.app** to your **Applications** folder  

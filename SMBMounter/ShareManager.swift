@@ -4,6 +4,8 @@ import Combine
 import AppKit
 import SwiftUI
 import Network
+import NetFS
+import os
 import SystemConfiguration
 import UserNotifications
 
@@ -65,10 +67,8 @@ class ShareManager: ObservableObject {
     private let connectionReachabilityTimeout: TimeInterval = 2.0
     private let bonjourQueryTimeout: TimeInterval = 2.0
 
-    private let finderAppleScriptTimeoutSeconds = 2.0
-    private let interactiveFinderAppleScriptTimeoutSeconds = 120.0
-    private let finderExecutionTimeout: TimeInterval = 10.0
-    private let interactiveFinderExecutionTimeout: TimeInterval = 125.0
+    private let backgroundMountTimeout: TimeInterval = 10
+    private let interactiveMountTimeout: TimeInterval = 120
     private let postMountVerifyTimeout: TimeInterval = 5.0
 
     private let postBootAutoConnectDelay: TimeInterval = 15.0
@@ -902,57 +902,35 @@ class ShareManager: ObservableObject {
         }
     }
 
-    // MARK: - Finder Mount
-
-    private func runFinderMount(urlString: String, allowsUserInteraction: Bool, isMounted: () -> Bool) {
-        let appleScriptTimeout = allowsUserInteraction ? interactiveFinderAppleScriptTimeoutSeconds : finderAppleScriptTimeoutSeconds
-        let executionTimeout = allowsUserInteraction ? interactiveFinderExecutionTimeout : finderExecutionTimeout
-        let script = """
-        try
-            tell application "Finder"
-                with timeout of \(appleScriptTimeout) seconds
-                    mount volume "\(urlString.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"").replacingOccurrences(of: "\r", with: "\\r").replacingOccurrences(of: "\n", with: "\\n"))"
-                end timeout
-            end tell
-        on error
-        end try
-        """
-
-        let task = Process()
-        task.launchPath = "/usr/bin/osascript"
-        task.arguments = ["-"]
-        let input = Pipe()
-        task.standardInput = input
-        task.standardError = FileHandle.nullDevice
-        task.standardOutput = FileHandle.nullDevice
-
-        do {
-            try task.run()
-            try input.fileHandleForWriting.write(contentsOf: Data(script.utf8))
-            try input.fileHandleForWriting.close()
-
-            let deadline = Date().addingTimeInterval(executionTimeout)
-            while task.isRunning && Date() < deadline {
-                if isMounted() {
-                    task.terminate()
-                    break
-                }
-                Thread.sleep(forTimeInterval: 0.1)
-            }
-
-            if task.isRunning {
-                task.terminate()
-            }
-
-            task.waitUntilExit()
-        } catch {
-            try? input.fileHandleForWriting.close()
-            if task.isRunning {
-                task.terminate()
-                task.waitUntilExit()
-            }
-            return
+    private func runNetworkMount(
+        url: URL, username: String, password: String, interactive: Bool, shouldContinue: () -> Bool
+    ) -> String? {
+        let options = NSMutableDictionary(dictionary: ["UIOption": interactive ? "AllowUI" : "NoUI"])
+        if url.scheme?.lowercased() == "smb" {
+            options["ForceNewSession"] = true
         }
+        let completion = DispatchSemaphore(value: 0)
+        let result = OSAllocatedUnfairLock(initialState: Int32(0))
+        var request: AsyncRequestID?
+        let status = NetFSMountURLAsync(
+            url as CFURL, nil, username.isEmpty ? nil : username as CFString,
+            password.isEmpty ? nil : password as CFString, options, nil, &request,
+            DispatchQueue.global(qos: .utility)
+        ) { status, _, _ in
+            result.withLock { $0 = status }
+            completion.signal()
+        }
+        guard status == 0 else { return "Could not start network mount (NetFS error \(status))." }
+
+        let deadline = DispatchTime.now() + (interactive ? interactiveMountTimeout : backgroundMountTimeout)
+        while shouldContinue(), DispatchTime.now() < deadline {
+            if completion.wait(timeout: min(deadline, .now() + 0.1)) == .success {
+                let status = result.withLock { $0 }
+                return status == 0 ? nil : "Network mount failed (NetFS error \(status))."
+            }
+        }
+        if completion.wait(timeout: .now()) != .success, let request { NetFSMountURLCancel(request) }
+        return "Network mount timed out or was cancelled."
     }
 
     private func waitUntilMounted(_ share: SMBShare, timeout: TimeInterval) -> URL? {
@@ -1006,11 +984,6 @@ class ShareManager: ObservableObject {
         return host
     }
 
-    private func percentEncodedCredential(_ value: String) -> String {
-        var allowed = CharacterSet.alphanumerics
-        allowed.insert(charactersIn: "-._~")
-        return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
-    }
 
     private func pauseMount(_ id: UUID, reason: String) {
         let token = Thread.current.threadDictionary["SMBMounterMountAttempt"] as? UUID
@@ -1176,25 +1149,18 @@ class ShareManager: ObservableObject {
         pathCharacters.remove(charactersIn: "%?#")
         let decodedPath = share.shareName.removingPercentEncoding ?? share.shareName
         components.percentEncodedPath = "/" + (decodedPath.addingPercentEncoding(withAllowedCharacters: pathCharacters) ?? "")
-        if !share.username.isEmpty {
-            components.percentEncodedUser = percentEncodedCredential(share.username)
-            if !password.isEmpty {
-                components.percentEncodedPassword = percentEncodedCredential(password)
-            }
-        }
-        guard let urlString = components.url?.absoluteString else {
+        guard let url = components.url else {
             setError(for: share, message: "Invalid share address.")
             return
         }
 
         guard shouldKeepRetrying(share) else { return }
-        let allowsUserInteraction = !automatic || share.username.isEmpty || password.isEmpty
         if !networkOverride, let reason = networkPolicyFailure(for: share) {
             pauseMount(shareID, reason: reason)
             return
         }
-        runFinderMount(urlString: urlString, allowsUserInteraction: allowsUserInteraction) {
-            !self.isCurrentMountAttempt(shareID, token: token) || self.isMounted(share)
+        let mountError = runNetworkMount(url: url, username: share.username, password: password, interactive: !automatic) {
+            self.isCurrentMountAttempt(shareID, token: token) && self.shouldKeepRetrying(share)
         }
 
         let volume = waitUntilMounted(share, timeout: postMountVerifyTimeout)
@@ -1223,7 +1189,7 @@ class ShareManager: ObservableObject {
             } else {
                 self.failCount[shareID, default: 0] += 1
                 self.shares[idx].status = .disconnected
-                self.shares[idx].lastError = nil
+                self.shares[idx].lastError = mountError ?? "The network share was not mounted."
                 self.scheduleOneExtraRetryIfNeeded(for: shareID)
             }
 
@@ -1412,8 +1378,8 @@ class ShareManager: ObservableObject {
 
     // MARK: - CRUD
 
-    func addShare(_ share: SMBShare, password: String) -> Bool {
-        if !password.isEmpty, !KeychainHelper.shared.savePassword(password, for: share.id) { return false }
+    func addShare(_ share: SMBShare, password: String) throws {
+        if !password.isEmpty { try KeychainHelper.shared.savePassword(password, for: share.id) }
         var s = share
         s.status = .disconnected
         shares.append(s)
@@ -1421,14 +1387,13 @@ class ShareManager: ObservableObject {
         if s.autoMount {
             mount(s, automatic: true)
         }
-        return true
     }
 
-    func updateShare(_ share: SMBShare, password: String?) -> Bool {
-        guard let idx = shares.firstIndex(where: { $0.id == share.id }) else { return false }
+    func updateShare(_ share: SMBShare, password: String?) throws {
+        guard let idx = shares.firstIndex(where: { $0.id == share.id }) else { return }
         let previous = shares[idx]
         let passwordChanged = password.map { !$0.isEmpty && $0 != KeychainHelper.shared.getPassword(for: share.id) } ?? false
-        if passwordChanged, let password, !KeychainHelper.shared.savePassword(password, for: share.id) { return false }
+        if passwordChanged, let password { try KeychainHelper.shared.savePassword(password, for: share.id) }
         invalidateMountAttempt(share.id)
         let connectionChanged = previous.host != share.host || previous.shareName != share.shareName ||
             previous.connectionProtocol != share.connectionProtocol || previous.webDAVScheme != share.webDAVScheme ||
@@ -1441,7 +1406,7 @@ class ShareManager: ObservableObject {
             shares[idx] = updated
             saveShares()
             if share.autoMount && !isMounted(share) { mount(share, automatic: true) }
-            return true
+            return
         }
         let wasAutoMount = shares[idx].autoMount
         let wasMounted = isMounted(shares[idx])
@@ -1457,10 +1422,10 @@ class ShareManager: ObservableObject {
         if share.autoMount || (wasAutoMount && wasMounted) {
             mount(share, automatic: true)
         }
-        return true
     }
 
-    func removeShare(_ share: SMBShare) {
+    func removeShare(_ share: SMBShare) throws {
+        try KeychainHelper.shared.deletePassword(for: share.id)
         mountLocations.removeValue(forKey: share.id)
         if isMounted(share) {
             unmount(share)
@@ -1469,7 +1434,6 @@ class ShareManager: ObservableObject {
         endPendingMount(share.id)
         clearExtraRetry(share.id)
         failCount[share.id] = nil
-        KeychainHelper.shared.deletePassword(for: share.id)
         shares.removeAll { $0.id == share.id }
         saveShares()
     }

@@ -72,11 +72,11 @@ struct ContentView: View {
                                 Divider()
                                 Button("Open in Finder") { manager.openInFinder(share) }
                                 Divider()
-                                Button("Delete", role: .destructive) { manager.removeShare(share) }
+                                Button("Delete", role: .destructive) { removeShares([share]) }
                             }
                     }
                     .onDelete { indices in
-                        indices.forEach { manager.removeShare(manager.shares[$0]) }
+                        removeShares(indices.map { manager.shares[$0] })
                     }
                     .onMove { source, destination in
                         manager.moveShares(from: source, to: destination)
@@ -146,12 +146,12 @@ struct ContentView: View {
         .frame(width: 400, height: 480)
         .sheet(isPresented: $showAddSheet) {
             ShareEditView(mode: .add) { share, password in
-                manager.addShare(share, password: password)
+                try manager.addShare(share, password: password)
             }
         }
         .sheet(item: $editingShare) { share in
             ShareEditView(mode: .edit(share)) { updatedShare, password in
-                manager.updateShare(updatedShare, password: password)
+                try manager.updateShare(updatedShare, password: password)
             }
         }
         .onAppear {
@@ -186,6 +186,18 @@ struct ContentView: View {
                 alert.messageText = "Could not change SMB Multichannel"
                 alert.informativeText = message
             }
+            alert.addButton(withTitle: "OK")
+            updates.present(alert) { _ in }
+        }
+    }
+
+    private func removeShares(_ shares: [SMBShare]) {
+        do {
+            for share in shares { try manager.removeShare(share) }
+        } catch {
+            let alert = NSAlert()
+            alert.messageText = "Could Not Delete Share"
+            alert.informativeText = error.localizedDescription
             alert.addButton(withTitle: "OK")
             updates.present(alert) { _ in }
         }

@@ -1,4 +1,5 @@
 import Foundation
+import Security
 
 enum SMBMultichannel {
     enum ChangeResult: Sendable {
@@ -61,33 +62,53 @@ enum SMBMultichannel {
         }' "$input" > "$tmp"
         /bin/mv -f "$tmp" "$path"
         """
-        let script = """
-        on run argv
-            try
-                do shell script (item 1 of argv) with administrator privileges
-            on error errorMessage number errorNumber
-                if errorNumber is -128 then return "cancelled"
-                error errorMessage number errorNumber
-            end try
-        end run
-        """
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        process.arguments = ["-e", script, command]
-        let output = Pipe()
-        process.standardOutput = output
-        process.standardError = output
-        do {
-            try process.run()
-            let data = output.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            let message = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            if process.terminationStatus != 0 {
-                return .failure(message)
-            }
-            return message == "cancelled" ? .cancelled : .success
-        } catch {
-            return .failure(error.localizedDescription)
+        var authorization: AuthorizationRef?
+        let creation = AuthorizationCreate(nil, nil, [], &authorization)
+        guard creation == errAuthorizationSuccess, let authorization else {
+            return .failure("Could not request administrator authorization (error \(creation)).")
         }
+        defer { AuthorizationFree(authorization, .destroyRights) }
+
+        guard let flag = strdup("-c") else {
+            return .failure("Could not prepare the configuration update.")
+        }
+        defer { free(flag) }
+        guard let script = strdup(command + "\nprintf 'SMBMounterUpdated\\n'") else {
+            return .failure("Could not prepare the configuration update.")
+        }
+        defer { free(script) }
+        typealias Execute = @convention(c) (
+            AuthorizationRef, UnsafePointer<CChar>, UInt32,
+            UnsafePointer<UnsafeMutablePointer<CChar>?>, UnsafeMutablePointer<UnsafeMutablePointer<FILE>?>
+        ) -> OSStatus
+        guard let framework = dlopen("/System/Library/Frameworks/Security.framework/Security", RTLD_LAZY) else {
+            return .failure("Administrator authorization is unavailable.")
+        }
+        defer { dlclose(framework) }
+        guard let symbol = dlsym(framework, "AuthorizationExecuteWithPrivileges") else {
+            return .failure("Administrator authorization is unavailable.")
+        }
+        let execute = unsafeBitCast(symbol, to: Execute.self)
+        var arguments: [UnsafeMutablePointer<CChar>?] = [flag, script, nil]
+        var output: UnsafeMutablePointer<FILE>?
+        let status = "/bin/sh".withCString { shell in
+            execute(authorization, shell, 0, &arguments, &output)
+        }
+        if status == errAuthorizationCanceled { return .cancelled }
+        guard status == errAuthorizationSuccess, let output else {
+            return .failure("Could not update the SMB configuration (authorization error \(status)).")
+        }
+        defer { fclose(output) }
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 256)
+        while true {
+            let count = fread(&buffer, 1, buffer.count, output)
+            if count == 0 { break }
+            data.append(contentsOf: buffer.prefix(count))
+        }
+        guard String(decoding: data, as: UTF8.self) == "SMBMounterUpdated\n" else {
+            return .failure("Could not write /etc/nsmb.conf.")
+        }
+        return .success
     }
 }
